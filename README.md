@@ -3,7 +3,7 @@ ChannelEngine extension for Magento 2
 
 ## Order export API
 
-ChannelEngine creates marketplace orders in your Magento store through the standard guest-cart REST flow, plus one endpoint provided by this module. This endpoint is only called by ChannelEngine, using the token of the ChannelEngine integration that is created when the module is installed. You do not need to call it yourself.
+ChannelEngine creates marketplace orders in your Magento store through the standard guest-cart REST flow, plus two endpoints provided by this module. These endpoints are only called by ChannelEngine, using the token of the ChannelEngine integration that is created when the module is installed. You do not need to call them yourself.
 
 ### `POST /rest/V1/guest-carts/{cartId}/channelengine`
 
@@ -56,11 +56,43 @@ All tax fields are optional and additive. What to expect:
 - Older module versions ignore the new keys, so the order is still placed.
 - Items with the same SKU are merged by Magento into one quote item, which can only hold a single rate. `tax_amount` is the total tax for the whole quantity of that quote item.
 
-**What the module does with the VAT data:** it stores the values on the quote and its items, in these columns:
+**What the module does with the VAT data:** it stores the values in these columns:
 
-| Table | Columns |
-|---|---|
-| `quote`, `sales_order` | `ce_shipping_tax_rate`, `ce_shipping_tax_amount`, `ce_price_includes_tax`, `ce_shipping_price_includes_tax`, `ce_is_business_order` |
-| `quote_item`, `sales_order_item` | `ce_tax_rate`, `ce_tax_amount` |
+| Table | Columns | Filled by |
+|---|---|---|
+| `quote` | `ce_shipping_tax_rate`, `ce_shipping_tax_amount`, `ce_price_includes_tax`, `ce_shipping_price_includes_tax`, `ce_is_business_order` | `POST /rest/V1/guest-carts/{cartId}/channelengine` |
+| `quote_item` | `ce_tax_rate`, `ce_tax_amount` | `POST /rest/V1/guest-carts/{cartId}/channelengine` |
+| `sales_order` | `ce_shipping_tax_rate`, `ce_shipping_tax_amount`, `ce_price_includes_tax`, `ce_shipping_price_includes_tax`, `ce_is_business_order` | `POST /rest/V1/orders/{orderId}/channelengine` |
+| `sales_order_item` | `ce_tax_rate`, `ce_tax_amount` | `POST /rest/V1/orders/{orderId}/channelengine` |
+
+The module does not copy the values from the quote to the order. The order columns are filled by the order endpoint below.
 
 The values do not change how Magento calculates tax; that is still done by the Magento tax module. The columns are created by the `AddTaxColumns` schema patch during `setup:upgrade`.
+
+### `POST /rest/V1/orders/{orderId}/channelengine`
+
+ChannelEngine calls this endpoint once per order, after the order was placed and invoiced. The module stores the ChannelEngine identifiers and the marketplace VAT data (if present) on the order and its items.
+
+```json
+{
+  "attributes": {
+    "ce_id": 123,
+    "ce_channel_order_no": "AMZ-1",
+    "ce_channel_name": "Amazon",
+    "items": {
+      "901": { "ce_id": 11, "tax_rate": 21, "tax_amount": 4.20 },
+      "902": { "ce_id": 12, "tax_rate": 0, "tax_amount": 0 },
+      "903": { "ce_id": 13 }
+    },
+    "shipping_tax_rate": 21,
+    "shipping_tax_amount": 0.84,
+    "price_includes_tax": true,
+    "shipping_price_includes_tax": true,
+    "is_business_order": false
+  }
+}
+```
+
+`items` is keyed by the Magento **order** item ID. `ce_id` on an item is the ChannelEngine order line ID. The response is `true` on success.
+
+The tax fields have the same meaning and rules as on the guest cart endpoint. ChannelEngine sends the same values that the guest cart endpoint already accepted for that order. Invalid values are rejected with HTTP 400 and the order is not modified.
