@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ChannelEngine\Magento2\Model;
 
 use ChannelEngine\Magento2\NoAttributesException;
+use Magento\Framework\Exception\InputException;
 use Magento\Sales\Api\OrderRepositoryInterface;
 use Magento\Quote\Api\CartRepositoryInterface;
 use Magento\Quote\Model\QuoteIdMaskFactory;
@@ -13,6 +14,19 @@ use ChannelEngine\Magento2\Api\ChannelEngineApiInterface;
 
 class ChannelEngineApi implements ChannelEngineApiInterface
 {
+    private const ITEM_TAX_FIELDS = [
+        'tax_rate' => ['ce_tax_rate', 'rate'],
+        'tax_amount' => ['ce_tax_amount', 'amount'],
+    ];
+
+    private const DOCUMENT_TAX_FIELDS = [
+        'shipping_tax_rate' => ['ce_shipping_tax_rate', 'rate'],
+        'shipping_tax_amount' => ['ce_shipping_tax_amount', 'amount'],
+        'price_includes_tax' => ['ce_price_includes_tax', 'bool'],
+        'shipping_price_includes_tax' => ['ce_shipping_price_includes_tax', 'bool'],
+        'is_business_order' => ['ce_is_business_order', 'bool'],
+    ];
+
     private $orderRepo;
     private $quoteRepo;
 
@@ -71,12 +85,16 @@ class ChannelEngineApi implements ChannelEngineApiInterface
 
                 $item->setCustomPrice($price);
                 $item->setOriginalCustomPrice($price);
+
+                $this->applyTaxData($item, $attrs, self::ITEM_TAX_FIELDS);
             }
         }
 
         $shippingPrice = $prices['shipping_price'];
 
         $quote->setExtShippingInfo($this->_serializer->serialize($shippingPrice));
+
+        $this->applyTaxData($quote, $prices, self::DOCUMENT_TAX_FIELDS);
 
         $quote->save();
 
@@ -108,11 +126,63 @@ class ChannelEngineApi implements ChannelEngineApiInterface
             if(isset($attributes['items'][$item->getId()])) {
                 $attrs = $attributes['items'][$item->getId()];
                 $item->setData('ce_id', $attrs['ce_id']);
+                $this->applyTaxData($item, $attrs, self::ITEM_TAX_FIELDS);
             }
         }
+
+        $this->applyTaxData($order, $attributes, self::DOCUMENT_TAX_FIELDS);
 
         $order->save();
 
         return true;
+    }
+
+    /**
+     * Copies the optional CE tax fields to the target. Absent or null fields are left untouched.
+     *
+     * @param \Magento\Framework\DataObject $target
+     * @param mixed $data
+     * @param array $fields Payload key => [column, type]
+     * @throws InputException
+     */
+    private function applyTaxData($target, $data, array $fields)
+    {
+        if (!is_array($data)) {
+            return;
+        }
+
+        foreach ($fields as $key => [$column, $type]) {
+            if (!array_key_exists($key, $data) || $data[$key] === null) {
+                continue;
+            }
+
+            $target->setData($column, $this->normalizeTaxValue($key, $data[$key], $type));
+        }
+    }
+
+    /**
+     * @param string $key
+     * @param mixed $value
+     * @param string $type
+     * @return float|int
+     * @throws InputException
+     */
+    private function normalizeTaxValue($key, $value, $type)
+    {
+        if ($type === 'bool') {
+            $bool = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            if ($bool === null) {
+                throw new InputException(__('"%1" must be a boolean.', $key));
+            }
+
+            return (int) $bool;
+        }
+
+        $number = is_bool($value) ? false : filter_var($value, FILTER_VALIDATE_FLOAT);
+        if ($number === false || $number < 0 || ($type === 'rate' && $number > 100)) {
+            throw new InputException(__('"%1" must be a valid non-negative number.', $key));
+        }
+
+        return $number;
     }
 }
